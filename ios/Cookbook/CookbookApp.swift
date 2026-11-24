@@ -89,6 +89,7 @@ struct RecipeBrowserView: View {
     @State private var isEditingSpecificRecipeFilter = false
     @State private var isSpecificRecipeFilterApplied = false
     @State private var selectedRecipeIDs: Set<String> = []
+    @State private var draftRecipeIDs: Set<String> = []
     @State private var selectedDinnerRecipeID: String?
     @Query private var imageGenerationEntries: [ImageGenerationEntry]
     init(importRunLabelID: String? = nil, showingDeletedRecipes: Bool = false, managesNavigationStack: Bool = true, screenTitle: String? = nil, imageRunID: UUID? = nil) {
@@ -149,6 +150,7 @@ struct RecipeBrowserView: View {
         allLabels(in: group).filter { selectedLabelIDs.contains($0.id) }.count
     }
     private var activeFilterCount: Int { selectedLabelIDs.count + (showingFavorites ? 1 : 0) + (isSpecificRecipeFilterApplied ? 1 : 0) }
+    private var hasSpecificRecipeSelection: Bool { !selectedRecipeIDs.isEmpty || isSpecificRecipeFilterApplied }
     private func matchesSearch(_ recipe: Recipe) -> Bool {
         query.isEmpty || recipe.title.localizedCaseInsensitiveContains(query) || recipe.ingredients.contains { $0.name.localizedCaseInsensitiveContains(query) }
     }
@@ -224,7 +226,8 @@ struct RecipeBrowserView: View {
         return filtered.filter { selectedRecipeIDs.contains($0.id) }
     }
 
-    private func beginEditingSpecificRecipeFilter() {
+    private func beginEditingSpecificRecipeFilter(startFresh: Bool = false) {
+        draftRecipeIDs = startFresh ? [] : selectedRecipeIDs
         isEditingSpecificRecipeFilter = true
         isSpecificRecipeFilterApplied = false
         showingFavorites = false
@@ -232,9 +235,24 @@ struct RecipeBrowserView: View {
         query = ""
     }
 
-    private func applySpecificRecipeFilter() {
+    private func showSpecificRecipeFilter() {
         isEditingSpecificRecipeFilter = false
         isSpecificRecipeFilterApplied = true
+        showingFavorites = false
+        isSearchPresented = false
+        query = ""
+    }
+
+    private func applySpecificRecipeFilter() {
+        selectedRecipeIDs = draftRecipeIDs
+        isEditingSpecificRecipeFilter = false
+        isSpecificRecipeFilterApplied = true
+    }
+
+    private func cancelSpecificRecipeFilterEditing() {
+        draftRecipeIDs = selectedRecipeIDs
+        isEditingSpecificRecipeFilter = false
+        isSpecificRecipeFilterApplied = !selectedRecipeIDs.isEmpty
     }
 
     private func toggleFavoritesFilter() {
@@ -267,10 +285,10 @@ struct RecipeBrowserView: View {
     }
 
     private func toggleRecipeSelection(_ recipe: Recipe) {
-        if selectedRecipeIDs.contains(recipe.id) {
-            selectedRecipeIDs.remove(recipe.id)
+        if draftRecipeIDs.contains(recipe.id) {
+            draftRecipeIDs.remove(recipe.id)
         } else {
-            selectedRecipeIDs.insert(recipe.id)
+            draftRecipeIDs.insert(recipe.id)
         }
     }
 
@@ -301,15 +319,15 @@ struct RecipeBrowserView: View {
                 recipes: landscapeRecipes,
                 selectionIsActive: isSpecificRecipeFilterApplied,
                 selectionIsBeingEdited: isEditingSpecificRecipeFilter,
-                hasSelectedRecipes: !selectedRecipeIDs.isEmpty,
+                hasSelectedRecipes: isEditingSpecificRecipeFilter ? !draftRecipeIDs.isEmpty : !selectedRecipeIDs.isEmpty,
                 selectedRecipeID: $selectedDinnerRecipeID
             )
                 .opacity(isLandscape ? 1 : 0)
                 .allowsHitTesting(isLandscape)
                 .accessibilityHidden(!isLandscape)
         }
-        .navigationTitle(isLandscape ? "" : (screenTitle ?? (showingDeletedRecipes ? "Deleted Recipes" : "Cookbook")))
-        .navigationBarTitleDisplayMode(isSearchPresented ? .inline : .large)
+        .navigationTitle(isLandscape ? "" : (isEditingSpecificRecipeFilter ? "Choose recipes" : (screenTitle ?? (showingDeletedRecipes ? "Deleted Recipes" : "Cookbook"))))
+        .navigationBarTitleDisplayMode(isSearchPresented || isEditingSpecificRecipeFilter ? .inline : .large)
         .modifier(PresentedRecipeSearch(query: $query, isPresented: $isSearchPresented))
         .toolbar {
             if !isLandscape {
@@ -338,11 +356,13 @@ struct RecipeBrowserView: View {
         }
         .onChange(of: recipes.map(\.id)) { _, availableIDs in
             selectedRecipeIDs.formIntersection(availableIDs)
+            draftRecipeIDs.formIntersection(availableIDs)
         }
         .onDisappear {
             isEditingSpecificRecipeFilter = false
             isSpecificRecipeFilterApplied = false
             selectedRecipeIDs.removeAll()
+            draftRecipeIDs.removeAll()
             selectedDinnerRecipeID = nil
         }
     }
@@ -355,7 +375,7 @@ struct RecipeBrowserView: View {
                     Label(isSpecificRecipeFilterApplied ? "No selected recipes" : "No matching recipes", systemImage: "line.3.horizontal.decrease.circle")
                 } description: {
                     if isSpecificRecipeFilterApplied {
-                        Text("Your specific recipe filter has no selected recipes. Choose Select specific recipes to update it, or use the X next to Filters to clear all filters.")
+                        Text("Your My picks list is empty. Choose Edit picks to add recipes, or use the X next to Filters to clear all filters.")
                     } else if isEditingSpecificRecipeFilter {
                         Text("No recipes are available to select right now.")
                     } else {
@@ -416,16 +436,21 @@ struct RecipeBrowserView: View {
     }
 
     private func selectionActionBar(onApply: @escaping () -> Void) -> some View {
-        HStack {
-            Spacer(minLength: 0)
+        ZStack {
+            HStack {
+                Button("Cancel", action: cancelSpecificRecipeFilterEditing)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+
             Button(action: onApply) {
-                Label("Apply filter", systemImage: "checkmark")
+                Label("Show \(draftRecipeIDs.count) recipes", systemImage: "checkmark")
                     .lineLimit(1)
                     .fixedSize()
             }
             .buttonStyle(.borderedProminent)
-            .accessibilityHint("Applies the selected recipes to portrait and landscape browsing.")
-            Spacer(minLength: 0)
+            .accessibilityHint("Shows the selected recipes in portrait and landscape browsing.")
         }
         .frame(maxWidth: .infinity)
         .frame(height: 56)
@@ -434,7 +459,7 @@ struct RecipeBrowserView: View {
 
     @ViewBuilder private func recipeBrowserCard(_ recipe: Recipe) -> some View {
         if isEditingSpecificRecipeFilter {
-            let isSelected = selectedRecipeIDs.contains(recipe.id)
+            let isSelected = draftRecipeIDs.contains(recipe.id)
             Button {
                 toggleRecipeSelection(recipe)
             } label: {
@@ -515,13 +540,37 @@ struct RecipeBrowserView: View {
                     Text("Favorites")
                 }
             }
-            Button {
-                beginEditingSpecificRecipeFilter()
-            } label: {
-                if isEditingSpecificRecipeFilter || isSpecificRecipeFilterApplied {
-                    Label("Select specific recipes", systemImage: "checkmark")
-                } else {
-                    Text("Select specific recipes")
+            if hasSpecificRecipeSelection {
+                Button(action: showSpecificRecipeFilter) {
+                    if isSpecificRecipeFilterApplied {
+                        Label("My picks", systemImage: "checkmark")
+                    } else {
+                        Text("My picks")
+                    }
+                }
+                Button {
+                    beginEditingSpecificRecipeFilter()
+                } label: {
+                    if isEditingSpecificRecipeFilter {
+                        Label("Edit picks", systemImage: "checkmark")
+                    } else {
+                        Text("Edit picks")
+                    }
+                }
+                Button {
+                    beginEditingSpecificRecipeFilter(startFresh: true)
+                } label: {
+                    Text("Start new picks")
+                }
+            } else {
+                Button {
+                    beginEditingSpecificRecipeFilter()
+                } label: {
+                    if isEditingSpecificRecipeFilter {
+                        Label("My picks", systemImage: "checkmark")
+                    } else {
+                        Text("My picks")
+                    }
                 }
             }
             if !showingFavorites && !isSpecificRecipeFilterApplied && !isEditingSpecificRecipeFilter {
@@ -685,11 +734,11 @@ private struct DinnerIdeasLayoutView: View {
                         Label("No matching recipes", systemImage: "line.3.horizontal.decrease.circle")
                     } description: {
                         if selectionIsBeingEdited {
-                            Text("Finish choosing recipes in portrait, then tap Apply filter.")
+                            Text("Finish choosing recipes in portrait, then tap Show recipes.")
                         } else if selectionIsActive && !hasSelectedRecipes {
-                            Text("Select specific recipes is on, but your selection is empty. Rotate to portrait and choose recipes, or turn off this filter.")
+                            Text("My picks is empty. Rotate to portrait to edit your picks or clear this filter.")
                         } else if selectionIsActive {
-                            Text("None of your selected recipes match the current filters. Rotate to portrait to add recipes or adjust filters.")
+                            Text("None of your picks match the current filters. Rotate to portrait to edit your picks or adjust filters.")
                         } else {
                             Text("Rotate to portrait to change or clear your filters.")
                         }
