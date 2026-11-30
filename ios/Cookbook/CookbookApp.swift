@@ -993,6 +993,9 @@ struct RecipeDetailView: View {
                 }
                 if !recipe.introduction.isEmpty { Text(recipe.introduction).font(.body).foregroundStyle(.secondary) }
                 if let servings = recipe.servings, !servings.isEmpty { LabeledContent("Servings", value: servings) }
+                if let totalTime = recipe.totalTimeMinutes {
+                    LabeledContent("Total time", value: RecipeElapsedTimeRange.formatted(totalTime))
+                }
                 ForEach(recipe.orderedContent) { content in
                     if let group = content.group {
                         VStack(alignment: .leading, spacing: 3) {
@@ -1434,7 +1437,7 @@ struct AddRecipeToDinnerView: View {
 
     private static func defaultDinnerDate(on date: Date?) -> Date {
         let day = date ?? .now
-        return Calendar.current.date(bySettingHour: 18, minute: 0, second: 0, of: day).map { max($0, .now) } ?? .now
+        return max(DefaultDinnerTimePreference.date(on: day), .now)
     }
 
     var body: some View {

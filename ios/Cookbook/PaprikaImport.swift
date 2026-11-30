@@ -123,7 +123,8 @@ enum PaprikaImportReader {
             provenance: RecipeProvenance(type: .paprikaImport, name: string("source").isEmpty ? "Paprika" : string("source"), reference: reference.isEmpty ? nil : reference),
             menuDescription: nil,
             menuPairings: nil,
-            servings: string("servings").isEmpty ? nil : string("servings")
+            servings: string("servings").isEmpty ? nil : string("servings"),
+            totalTimeMinutes: PaprikaElapsedTime.parse(string("total_time"))
         )
         let photo = imageData(string("photo_data")) ?? imageData(string("photo_large"))
         return PaprikaImportDraft(uid: uid, recipe: recipe, sourceCategories: categoryValues, photoData: photo)
@@ -415,7 +416,7 @@ enum PaprikaExporter {
             [ingredient.quantity, ingredient.name].filter { !$0.isEmpty }.joined(separator: " ")
         }.joined(separator: "\n")
         let provenance = item.recipe.provenance
-        let object: [String: Any] = [
+        var object: [String: Any] = [
             "uid": item.uid,
             "name": item.recipe.title,
             "ingredients": ingredients,
@@ -428,6 +429,9 @@ enum PaprikaExporter {
             "source_url": provenance?.reference ?? "",
             "photo_data": item.photoData?.base64EncodedString() ?? ""
         ]
+        if let totalTime = item.recipe.totalTimeMinutes {
+            object["total_time"] = RecipeElapsedTimeRange.formatted(totalTime)
+        }
         let json: Data
         do { json = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .fragmentsAllowed]) }
         catch { throw PaprikaExportError.invalidRecipe(item.recipe.title) }
@@ -632,8 +636,8 @@ enum RecipeDocumentExporter {
         var sections = ["---", "format: cookbook-recipe/v1", "id: \(yamlScalar(recipe.id))", "---", "", "# \(markdownText(recipe.title))"]
         let introduction = recipe.introduction.trimmingCharacters(in: .whitespacesAndNewlines)
         let servings = recipe.servings?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !introduction.isEmpty || !servings.isEmpty {
-            let paragraphs = [introduction, servings.isEmpty ? "" : "Servings: \(servings)"]
+        if !introduction.isEmpty || !servings.isEmpty || recipe.totalTimeMinutes != nil {
+            let paragraphs = [introduction, servings.isEmpty ? "" : "Servings: \(servings)", recipe.totalTimeMinutes.map { "Total time: \(RecipeElapsedTimeRange.formatted($0))" } ?? ""]
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
             sections += ["", blockquote(label: "Introduction", text: paragraphs)]
@@ -682,6 +686,7 @@ enum RecipeDocumentExporter {
           <h2>\(htmlText(recipe.title))</h2>
           \(recipe.introduction.isEmpty ? "" : "<p class=\"introduction\">\(htmlText(recipe.introduction))</p>")
           \(recipe.servings.map { "<p><strong>Servings:</strong> \(htmlText($0))</p>" } ?? "")
+          \(recipe.totalTimeMinutes.map { "<p><strong>Total time:</strong> \(htmlText(RecipeElapsedTimeRange.formatted($0)))</p>" } ?? "")
           \(recipe.ingredients.isEmpty ? "" : "<h3>Ingredients</h3><ul>\(ingredientList)</ul>")
           \(steps.isEmpty ? "" : "<h3>Instructions</h3>\(steps)")
           \(notes.joined(separator: "\n"))
@@ -875,7 +880,7 @@ enum PaprikaImportStore {
 
 private extension Recipe {
     func replacingCategory(_ value: String) -> Recipe {
-        Recipe(id: id, title: title, category: value, collectionTitle: collectionTitle, sourceFile: sourceFile, sourceSection: sourceSection, introduction: introduction, ingredients: ingredients, ingredientGroups: ingredientGroups, steps: steps, contentOrder: contentOrder, tips: tips, healthierOptions: healthierOptions, thumbnailAsset: thumbnailAsset, labelIDs: labelIDs, provenance: provenance, menuDescription: menuDescription, menuPairings: menuPairings, servings: servings)
+        Recipe(id: id, title: title, category: value, collectionTitle: collectionTitle, sourceFile: sourceFile, sourceSection: sourceSection, introduction: introduction, ingredients: ingredients, ingredientGroups: ingredientGroups, steps: steps, contentOrder: contentOrder, tips: tips, healthierOptions: healthierOptions, thumbnailAsset: thumbnailAsset, labelIDs: labelIDs, provenance: provenance, menuDescription: menuDescription, menuPairings: menuPairings, servings: servings, totalTimeMinutes: totalTimeMinutes)
     }
 }
 
@@ -906,7 +911,7 @@ private extension Recipe {
     func addingBrowseLabels(_ labels: [String], id: String? = nil) -> Recipe {
         var labelIDs = browseLabelIDs
         for label in labels where !labelIDs.contains(label) { labelIDs.append(label) }
-        return Recipe(id: id ?? self.id, title: title, category: category, collectionTitle: collectionTitle, sourceFile: sourceFile, sourceSection: sourceSection, introduction: introduction, ingredients: ingredients, ingredientGroups: ingredientGroups, steps: steps, contentOrder: contentOrder, tips: tips, healthierOptions: healthierOptions, thumbnailAsset: thumbnailAsset, labelIDs: labelIDs, provenance: provenance, menuDescription: menuDescription, menuPairings: menuPairings, servings: servings)
+        return Recipe(id: id ?? self.id, title: title, category: category, collectionTitle: collectionTitle, sourceFile: sourceFile, sourceSection: sourceSection, introduction: introduction, ingredients: ingredients, ingredientGroups: ingredientGroups, steps: steps, contentOrder: contentOrder, tips: tips, healthierOptions: healthierOptions, thumbnailAsset: thumbnailAsset, labelIDs: labelIDs, provenance: provenance, menuDescription: menuDescription, menuPairings: menuPairings, servings: servings, totalTimeMinutes: totalTimeMinutes)
     }
 }
 
@@ -922,6 +927,8 @@ struct PaprikaImportReviewView: View {
     @State private var alertMessage: String?
     @State private var completedSummary: PaprikaImportSummary?
     @State private var didInitializeSelection = false
+    @State private var isAdding = false
+    @AppStorage("openAIModel") private var openAIModel = "gpt-6-astra"
 
     init(session: PaprikaImportReviewSession) {
         self.session = session
@@ -1015,8 +1022,8 @@ struct PaprikaImportReviewView: View {
                 ToolbarItem(placement: .cancellationAction) { Button(completedSummary == nil ? "Cancel" : "Done") { dismiss() } }
                 if completedSummary == nil {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(primaryActionTitle) { addSelected() }
-                            .disabled(selectedCandidates.isEmpty && duplicateUIDs.isEmpty)
+                        Button(isAdding ? "Estimating…" : primaryActionTitle) { Task { await addSelected() } }
+                            .disabled(isAdding || (selectedCandidates.isEmpty && duplicateUIDs.isEmpty))
                     }
                 }
             }
@@ -1073,9 +1080,29 @@ struct PaprikaImportReviewView: View {
         selectedUIDs.contains(draft.uid) ? "Deselect \(draft.recipe.title)" : (duplicateUIDs.contains(draft.uid) ? "Import duplicate \(draft.recipe.title) anyway" : "Select \(draft.recipe.title)")
     }
 
-    private func addSelected() {
+    @MainActor private func addSelected() async {
+        guard !isAdding else { return }
+        isAdding = true
+        defer { isAdding = false }
         do {
-            completedSummary = try PaprikaImportStore.add(session.drafts, selectedUIDs: selectedUIDs, duplicateUIDs: duplicateUIDs, to: modelContext.container)
+            let key = KeychainKey.read()
+            let drafts = await withTaskGroup(of: PaprikaImportDraft.self, returning: [PaprikaImportDraft].self) { group in
+                for draft in selectedCandidates {
+                    group.addTask {
+                        guard draft.recipe.totalTimeMinutes == nil, !key.isEmpty else { return draft }
+                        do {
+                            let minutes = try await RecipeElapsedTimeEstimator.estimate(title: draft.recipe.title, introduction: draft.recipe.introduction, ingredients: draft.recipe.ingredients.map { "\($0.quantity) \($0.name)" }, instructions: draft.recipe.steps.map(\.instruction), model: openAIModel, key: key)
+                            var recipe = draft.recipe
+                            recipe.totalTimeMinutes = minutes
+                            return PaprikaImportDraft(uid: draft.uid, recipe: recipe, sourceCategories: draft.sourceCategories, photoData: draft.photoData)
+                        } catch { return draft }
+                    }
+                }
+                var values: [PaprikaImportDraft] = []
+                for await draft in group { values.append(draft) }
+                return values
+            }
+            completedSummary = try PaprikaImportStore.add(drafts, selectedUIDs: selectedUIDs, duplicateUIDs: duplicateUIDs, to: modelContext.container)
         } catch { alertMessage = "Could not add the selected recipes. No recipes were added. \(error.localizedDescription)" }
     }
 }

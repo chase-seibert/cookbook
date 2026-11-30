@@ -14,7 +14,7 @@ struct CookbookCatalog: Decodable {
         }
     }
 
-    static let bundled: CookbookCatalog = {
+    private static let bundledSource: CookbookCatalog = {
         guard let url = Bundle.main.url(forResource: "recipes", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let catalog = try? JSONDecoder().decode(CookbookCatalog.self, from: data) else {
@@ -22,6 +22,45 @@ struct CookbookCatalog: Decodable {
         }
         return catalog
     }()
+
+    static var bundled: CookbookCatalog {
+        let source = bundledSource
+        let overrides = BundledRecipeElapsedTimeStore.values
+        let recipes = source.recipes.map { recipe -> Recipe in
+            guard let minutes = overrides[recipe.id], RecipeElapsedTimeRange.isValid(minutes) else { return recipe }
+            var updated = recipe
+            updated.totalTimeMinutes = minutes
+            return updated
+        }
+        return CookbookCatalog(schemaVersion: source.schemaVersion, categoryOrder: source.categoryOrder, recipes: recipes, labelGroups: source.labelGroups, labels: source.labels)
+    }
+}
+
+enum BundledRecipeElapsedTimeStore {
+    static let key = "recipeElapsedTimeMinutesByBundledID"
+
+    static var values: [String: Int] {
+        UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]
+    }
+
+    static func save(_ minutes: Int, recipeID: String) {
+        guard RecipeElapsedTimeRange.isValid(minutes) else { return }
+        var overrides = values
+        overrides[recipeID] = minutes
+        UserDefaults.standard.set(overrides, forKey: key)
+    }
+}
+
+enum RecipeElapsedTimeRange {
+    static let maximumMinutes = 43_200
+    static func isValid(_ minutes: Int) -> Bool { (1...maximumMinutes).contains(minutes) }
+
+    static func formatted(_ minutes: Int) -> String {
+        guard minutes >= 60 else { return "\(minutes) min" }
+        let hours = minutes / 60
+        let remainder = minutes % 60
+        return remainder == 0 ? "\(hours) hr" : "\(hours) hr \(remainder) min"
+    }
 }
 
 struct Recipe: Codable, Identifiable, Hashable, Sendable {
@@ -44,11 +83,12 @@ struct Recipe: Codable, Identifiable, Hashable, Sendable {
     let menuDescription: String?
     let menuPairings: [String]?
     let servings: String?
+    var totalTimeMinutes: Int? = nil
 
     var browseLabelIDs: [String] { labelIDs ?? [] }
 
     func replacingTitle(_ title: String) -> Recipe {
-        Recipe(id: id, title: title, category: category, collectionTitle: collectionTitle, sourceFile: sourceFile, sourceSection: sourceSection, introduction: introduction, ingredients: ingredients, ingredientGroups: ingredientGroups, steps: steps, contentOrder: contentOrder, tips: tips, healthierOptions: healthierOptions, thumbnailAsset: thumbnailAsset, labelIDs: labelIDs, provenance: provenance, menuDescription: menuDescription, menuPairings: menuPairings, servings: servings)
+        Recipe(id: id, title: title, category: category, collectionTitle: collectionTitle, sourceFile: sourceFile, sourceSection: sourceSection, introduction: introduction, ingredients: ingredients, ingredientGroups: ingredientGroups, steps: steps, contentOrder: contentOrder, tips: tips, healthierOptions: healthierOptions, thumbnailAsset: thumbnailAsset, labelIDs: labelIDs, provenance: provenance, menuDescription: menuDescription, menuPairings: menuPairings, servings: servings, totalTimeMinutes: totalTimeMinutes)
     }
 
     var orderedContent: [RecipeDisplayContent] {

@@ -1,0 +1,36 @@
+# Bulk editing and backup of the recipe catalog
+
+## User requirements
+
+- As a user, I want to export my cookbook, edit several recipes on my computer, and see what importing the file will create or update, so that I can make bulk changes confidently.
+- As a user, I want to keep the unpacked recipes in Git, package my working copy for iOS, and apply an iOS export back to that working copy, so that I can review individual recipe changes with `git diff` and commit them together.
+- As a user, I want to import the same file repeatedly and get an identical catalog, so that retrying a restore never duplicates a recipe, changes its dates, or breaks a link to it.
+- As a user, I want a portable copy of my recipes, notes, and photos that I can save through Files to iCloud Drive, a connected Dropbox folder, or transfer to a Mac or external drive, so that I can recover my cookbook after losing my phone.
+
+**Proposed scope to confirm:** Back up the recipe corpus, including soft-deleted recipes, categories, labels, annotations, and photos. Dinner plans, family ratings, usage history, cooking progress, and app settings are outside the proposed archive. Existing links from those records to recipes must survive a bulk edit. Describe this scope in Settings before export.
+
+## Architecture and data model
+
+- Define one versioned folder layout with `manifest.json`, `recipes/<stable-id>.json`, and original images under `photos/`. This folder can be a personal Git working tree or a subdirectory of one. A transfer ZIP contains the same paths at its root. Give each JSON file stable formatting and each photo a stable path so renaming a dish produces a small diff. Include full recipe content, source metadata, category definitions and assignments, labels, deletion state, notes with their IDs and dates, and cover selection. Preserve meaningful order. Keep Markdown, HTML, and Paprika exports available for their existing uses.
+- Build the snapshot from the immutable bundle, the Paprika/web/magazine SwiftData rows, and their local overrides and files. Preserve nested ingredient, group, and step IDs, interleaved content order, and references used by notes. Export effective titles and elapsed times in one editable place. Include enough provenance to restore the source type, including any referenced Paprika run metadata. Fail visibly if an expected payload or photo cannot be read.
+- Add a SwiftData entity keyed by recipe ID for locally edited bundled content and new archive-authored recipes. Read through one catalog resolver in browse, detail, dinner planning, and export. Update existing imports in their owning rows. Define how title, category, and bundled elapsed-time overrides feed the resolver so older overrides survive the upgrade and cannot mask a later import. Use an additive migration and verify it against a pre-feature store. The repository’s Markdown and generated catalog keep their existing build pipeline.
+- Merge by stable ID in both directions. Equal content is a no-op. A valid new ID creates one record. Omitted IDs survive. Track the last shared content digest per record separately from its current digest. An edit on one side updates the other. Divergent edits to the same ID require review. Preserve the baseline when packing local edits and advance it after a successful exchange. Give an initial import with no shared baseline a conflict preview for differing same-ID records. Surface source collisions and proposed deletion or restoration before applying changes.
+
+## Basic test cases
+
+| Scenario | Expected result |
+| --- | --- |
+| Export a mixed library, reimport untouched, relaunch, and export again | Zero creates, updates, or file writes. Canonical archive contents match, including IDs, dates, order, hidden recipes, cover selection, and image bytes. Ignore ZIP packaging timestamps. |
+| Rename a bundled recipe, edit steps on a web recipe, add a new ID with an existing title, and omit another recipe | Preview shows one create and two updates. Dinner and note links still resolve, the omitted recipe survives, and repeating the import reports zero changes. |
+| Restore into a fresh install with the same bundle | Bundled IDs occur once. Imported recipes, custom categories, notes, and photos are recovered with original IDs and dates. Re-export matches the source snapshot. A different bundle revision produces a preview of any affected IDs. |
+| Import a stale edit, duplicate ID, unsupported version, missing image, or removal of a step referenced by a note | Identify the affected record and reason before committing. Canceling or encountering a failed save leaves the prior catalog and photo files intact. |
+| Pack a Git working copy with an uncommitted recipe rename and import on iOS. Edit another recipe on the phone, export, and apply to the working copy | The phone updates the renamed recipe under its original ID. Git shows the phone edit and retains the local rename. Unrelated files and staged changes survive. Applying the same ZIP again produces no additional diff. |
+| Edit the same recipe differently on the phone and in the working copy | Preview identifies the recipe and both versions. The user can inspect the conflict before any working files are replaced. |
+
+## High-level implementation details
+
+1. Specify the archive in `docs/data-model.md` with a small editable example. Define date precision, optional fields, meaningful array order, and canonical encoding for comparison. Give new recipes a user-supplied stable ID. Track base digests separately from editable JSON. Pin expected contents with a fixture covering all recipe sources and legacy optional fields.
+2. Implement the snapshot reader and merge planner alongside `Catalog.swift` and `PersonalData.swift`. Keep planning free of writes. Validate versions, unique IDs, references, and photo contents before preview. Preserve enough bundled content to recover recipes missing from a newer bundle, and flag same-ID bundle revisions for review.
+3. Add export and import actions in `SettingsAndDinner.swift`. Show created, updated, unchanged, and conflicting items with recipe names. Recheck the baseline at apply time. Stage photos under immutable filenames, publish database references in one SwiftData save, and clean up unreferenced staged files on failure or restart. Exercise cancel, interrupted import, and retry.
+4. Add desktop `pack` and `apply` commands under `scripts/`, exposed through the Makefile. Pack the current files listed by the cookbook format, including uncommitted recipe edits. Apply into a new or existing corpus folder by validating the ZIP, previewing changes, and writing only changed files with rollback on failure. Restrict paths to the managed layout. Leave Git staging, commits, and pushes to the user. Document an example using a personal corpus folder alongside the existing Markdown publishing workflow.
+5. Test both commands against the same fixtures as iOS, including a fresh checkout, a dirty working tree, and a second exchange with zero diff. Run round-trip and migration tests on a persisted store after relaunch. Compare canonical contents, row counts, and timestamps. Run `make catalog-check`, then `make sim-build`, then `make phone-deploy` in the background and monitor it. Verify both directions on device through Files.

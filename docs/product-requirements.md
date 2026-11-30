@@ -16,6 +16,10 @@
   so that I can prepare a meal on paper or across several sessions.
 - As a home cook, I want to add recipes to a chosen dinner date from the recipe
   menu, then generate a plan from that date and reopen saved plans separately.
+- As a home cook, I want to choose my default dinner time in Settings so that
+  newly added recipes start at the time my household usually eats. The setting
+  applies to future additions, including recommended recipes, and does not
+  change dinners or saved plans that already exist. It defaults to 6:00 PM.
 - As a home cook, I want an explicitly selected AI provider to help schedule
   several recipes backward from dinner time so that equipment and timing
   constraints are visible.

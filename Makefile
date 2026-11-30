@@ -1,4 +1,4 @@
-.PHONY: all pdf html latex cookbook-outputs docker-build docker-pdf docker-html docker recipe-pdf recipe-md-validate recipe-md-latex recipe-md-html recipe-md-import-sqlite catalog catalog-check label-test recipe-import-test recipe-naming-test paprika-direction-test thumbnail-queue thumbnail-validate sim-build sim-launch phone-build phone-install phone-launch phone-deploy test
+.PHONY: all pdf html latex cookbook-outputs docker-build docker-pdf docker-html docker recipe-pdf recipe-md-validate recipe-md-latex recipe-md-html recipe-md-import-sqlite catalog catalog-check label-test recipe-import-test recipe-naming-test paprika-direction-test recipe-elapsed-time-test thumbnail-queue thumbnail-validate sim-build sim-launch phone-build phone-install phone-launch phone-deploy test
 
 DOCKER_PLATFORM ?= linux/amd64
 DOCKER_IMAGE ?= cookbook-latex
@@ -100,6 +100,11 @@ paprika-direction-test:
 recipe-naming-test:
 	@set -eu; binary=$$(mktemp /tmp/cookbook-recipe-naming-tests.XXXXXX); trap 'rm -f "$$binary"' EXIT; \
 	  CLANG_MODULE_CACHE_PATH=/private/tmp/cookbook-recipe-naming-module-cache swiftc ios/Cookbook/RecipeNamingPrompts.swift tests/RecipeNamingPromptTests.swift -o "$$binary"; \
+	  "$$binary"
+
+recipe-elapsed-time-test: catalog-check
+	@set -eu; binary=$$(mktemp /tmp/cookbook-recipe-elapsed-time-tests.XXXXXX); trap 'rm -f "$$binary"' EXIT; \
+	  CLANG_MODULE_CACHE_PATH=/private/tmp/cookbook-recipe-elapsed-time-module-cache swiftc ios/Cookbook/RecipeIngredientTextNormalizer.swift ios/Cookbook/Catalog.swift tests/RecipeElapsedTimeTests.swift -o "$$binary"; \
 	  "$$binary"
 
 REMAINING_PERCENT ?=

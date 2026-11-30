@@ -7,10 +7,15 @@ struct WebRecipeImportDraft: Decodable {
     let title: String
     let introduction: String
     let servings: String
+    var totalTimeMinutes: Int? = nil
     let blocks: [ContentBlock]
 
     var ingredients: [Ingredient] { blocks.flatMap(\.ingredients) }
     var instructions: [String] { blocks.compactMap(\.instruction) }
+
+    func withTotalTime(_ value: Int?) -> WebRecipeImportDraft {
+        WebRecipeImportDraft(title: title, introduction: introduction, servings: servings, totalTimeMinutes: value, blocks: blocks)
+    }
 
     struct ContentBlock: Decodable {
         let type: String
@@ -58,7 +63,7 @@ enum WebRecipeIngredientNormalizer {
             sourceFile: recipe.sourceFile, sourceSection: recipe.sourceSection, introduction: recipe.introduction,
                 ingredients: ingredients, ingredientGroups: recipe.ingredientGroups, steps: recipe.steps, contentOrder: recipe.contentOrder, tips: recipe.tips, healthierOptions: recipe.healthierOptions,
             thumbnailAsset: recipe.thumbnailAsset, labelIDs: recipe.labelIDs, provenance: recipe.provenance,
-            menuDescription: recipe.menuDescription, menuPairings: recipe.menuPairings, servings: recipe.servings
+            menuDescription: recipe.menuDescription, menuPairings: recipe.menuPairings, servings: recipe.servings, totalTimeMinutes: recipe.totalTimeMinutes
         )
     }
 }
@@ -95,13 +100,13 @@ enum WebRecipeExtractor {
         let schema: [String: Any] = [
             "type": "object", "additionalProperties": false,
             "properties": [
-                "title": ["type": "string"], "introduction": ["type": "string"], "servings": ["type": "string"],
+                "title": ["type": "string"], "introduction": ["type": "string"], "servings": ["type": "string"], "totalTimeMinutes": ["type": ["integer", "null"]],
                 "blocks": ["type": "array", "items": ["type": "object", "additionalProperties": false,
                     "properties": ["type": ["type": "string", "enum": ["ingredientGroup", "instruction"]], "title": ["type": ["string", "null"]],
                         "ingredients": ["type": "array", "items": ["type": "object", "additionalProperties": false,
                             "properties": ["amount": ["type": "string"], "unit": ["type": "string"], "description": ["type": "string"], "group": ["type": "string"]], "required": ["amount", "unit", "description", "group"]]],
                         "instruction": ["type": ["string", "null"]]], "required": ["type", "title", "ingredients", "instruction"]]]
-            ], "required": ["title", "introduction", "servings", "blocks"]
+            ], "required": ["title", "introduction", "servings", "totalTimeMinutes", "blocks"]
         ]
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!)
         request.httpMethod = "POST"
@@ -110,7 +115,7 @@ enum WebRecipeExtractor {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": model, "store": false, "max_output_tokens": 10000,
-            "instructions": "\(RecipeNamingPrompts.webpage) Extract a recipe from the supplied page data without inventing missing details. Return an ordered blocks array interleaving ingredientGroup and instruction blocks when source order is clear. Keep each source ingredient group separate, including untitled groups; use all ingredient groups followed by all instruction blocks when source order is ambiguous. Preserve original wording. Each ingredient has separate amount, unit, description, and group fields; group is its source section label or an empty string. Ingredient groups contain rows and optional title; instruction blocks contain one instruction. For instruction blocks use title=null, ingredients=[], instruction=source text. For ingredientGroup blocks use instruction=null.",
+            "instructions": "\(RecipeNamingPrompts.webpage) Extract a recipe from the supplied page data without inventing missing details. Set sourceTotalTimeMinutes only when the source explicitly gives a total elapsed time; convert it to integer minutes, otherwise null. Return an ordered blocks array interleaving ingredientGroup and instruction blocks when source order is clear. Keep each source ingredient group separate, including untitled groups; use all ingredient groups followed by all instruction blocks when source order is ambiguous. Preserve original wording. Each ingredient has separate amount, unit, description, and group fields; group is its source section label or an empty string. Ingredient groups contain rows and optional title; instruction blocks contain one instruction. For instruction blocks use title=null, ingredients=[], instruction=source text. For ingredientGroup blocks use instruction=null.",
             "input": input,
             "text": ["format": ["type": "json_schema", "name": "web_recipe", "strict": true, "schema": schema]]
         ])
@@ -124,8 +129,13 @@ enum WebRecipeExtractor {
               root["status"] as? String == "completed", let output = root["output"] as? [[String: Any]] else { throw WebRecipeImportError.incompleteResponse }
         let text = output.lazy.filter { $0["type"] as? String == "message" }.flatMap { $0["content"] as? [[String: Any]] ?? [] }.first { $0["type"] as? String == "output_text" }?["text"] as? String
         guard let text, let json = text.data(using: .utf8), let decodedDraft = try? JSONDecoder().decode(WebRecipeImportDraft.self, from: json) else { throw WebRecipeImportError.invalidResponse }
-        let normalizedDraft = normalizeIngredientFields(in: decodedDraft)
+        var normalizedDraft = normalizeIngredientFields(in: decodedDraft)
         try validate(normalizedDraft)
+        if let sourceTime = normalizedDraft.totalTimeMinutes, !RecipeElapsedTimeEstimator.isValid(sourceTime) {
+            normalizedDraft = normalizedDraft.withTotalTime(nil)
+        } else if normalizedDraft.totalTimeMinutes == nil {
+            normalizedDraft = normalizedDraft.withTotalTime(try? await RecipeElapsedTimeEstimator.estimate(title: normalizedDraft.title, introduction: normalizedDraft.introduction, ingredients: normalizedDraft.ingredients.map { "\($0.amount) \($0.unit) \($0.description)" }, instructions: normalizedDraft.instructions, model: model, key: key))
+        }
         return normalizedDraft
     }
 
@@ -138,7 +148,7 @@ enum WebRecipeExtractor {
             }
             return WebRecipeImportDraft.ContentBlock(type: block.type, title: block.title, ingredients: ingredients, instruction: block.instruction)
         }
-        return WebRecipeImportDraft(title: draft.title, introduction: draft.introduction, servings: draft.servings, blocks: blocks)
+        return WebRecipeImportDraft(title: draft.title, introduction: draft.introduction, servings: draft.servings, totalTimeMinutes: draft.totalTimeMinutes, blocks: blocks)
     }
 
     static func validate(_ draft: WebRecipeImportDraft) throws {
@@ -227,6 +237,7 @@ struct WebRecipeImportReviewView: View {
     @State private var title = ""
     @State private var introduction = ""
     @State private var servings = ""
+    @State private var totalTimeMinutes: Int?
     @State private var ingredients: [WebRecipeIngredientEdit] = []
     @State private var instructionLines = ""
     @State private var contentTemplate: [RecipeImportContentTemplate] = []
@@ -298,6 +309,7 @@ struct WebRecipeImportReviewView: View {
             title = draft.title
             introduction = draft.introduction
             servings = draft.servings
+            totalTimeMinutes = draft.totalTimeMinutes
             var edits: [WebRecipeIngredientEdit] = []
             var template: [RecipeImportContentTemplate] = []
             var instructionIndex = 0
@@ -379,7 +391,7 @@ struct WebRecipeImportReviewView: View {
         for step in steps where !order.contains(where: { $0.id == step.id }) {
             order.append(RecipeContentReference(kind: .step, id: step.id))
         }
-        return Recipe(id: id, title: cleanedTitle, category: categories.sorted { $0.order < $1.order }.first?.name ?? "General", collectionTitle: nil, sourceFile: "", sourceSection: "", introduction: introduction, ingredients: recipeIngredients, ingredientGroups: groups, steps: steps, contentOrder: order, tips: [], healthierOptions: [], thumbnailAsset: nil, labelIDs: nil, provenance: RecipeProvenance(type: .website, name: URL(string: source)?.host, reference: source), menuDescription: nil, menuPairings: nil, servings: servings.isEmpty ? nil : servings)
+        return Recipe(id: id, title: cleanedTitle, category: categories.sorted { $0.order < $1.order }.first?.name ?? "General", collectionTitle: nil, sourceFile: "", sourceSection: "", introduction: introduction, ingredients: recipeIngredients, ingredientGroups: groups, steps: steps, contentOrder: order, tips: [], healthierOptions: [], thumbnailAsset: nil, labelIDs: nil, provenance: RecipeProvenance(type: .website, name: URL(string: source)?.host, reference: source), menuDescription: nil, menuPairings: nil, servings: servings.isEmpty ? nil : servings, totalTimeMinutes: totalTimeMinutes)
     }
 
     @MainActor private func save() {

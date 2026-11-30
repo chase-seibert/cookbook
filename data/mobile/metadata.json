@@ -1213,5 +1213,10 @@
   },
   "reviewedThumbnailOverrides": {
     "panko_mahi_mahi": "panko_mahi_mahi.jpg"
+  },
+  "totalTimeMinutesByID": {
+    "cheesecake": 240,
+    "ham": 120,
+    "lasagna": 270
   }
 }

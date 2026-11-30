@@ -5,11 +5,33 @@ import Security
 import UIKit
 import PhotosUI
 
+enum DefaultDinnerTimePreference {
+    static let key = "defaultDinnerTimeMinutes"
+    static let fallbackMinutes = 18 * 60
+
+    static var minutes: Int {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: key) != nil else { return fallbackMinutes }
+        return min(max(defaults.integer(forKey: key), 0), 23 * 60 + 59)
+    }
+
+    static func date(on day: Date, minutes: Int = minutes) -> Date {
+        let boundedMinutes = min(max(minutes, 0), 23 * 60 + 59)
+        return Calendar.current.date(
+            bySettingHour: boundedMinutes / 60,
+            minute: boundedMinutes % 60,
+            second: 0,
+            of: day
+        ) ?? day
+    }
+}
+
 struct SettingsView: View {
     @Binding var incomingPaprikaURL: URL?
     @AppStorage("reminderListID") private var reminderListID = ""
     @AppStorage("aiProvider") private var aiProvider = "openai"
     @AppStorage("openAIModel") private var openAIModel = "gpt-6-astra"
+    @AppStorage(DefaultDinnerTimePreference.key) private var defaultDinnerTimeMinutes = DefaultDinnerTimePreference.fallbackMinutes
     @State private var reminderListName = "Not selected"
     @State private var reminderLists: [ReminderListChoice] = []
     @State private var status: String?
@@ -89,6 +111,8 @@ struct SettingsView: View {
                     Text("Counts are stored on this device only. They are a local usage signal, not cross-user popularity data.").font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Cooking") {
+                    DatePicker("Default dinner time", selection: defaultDinnerTimeBinding, displayedComponents: [.hourAndMinute])
+                    Text("New recipes added to Dinner will start at this time.").font(.footnote).foregroundStyle(.secondary)
                     SettingsGroupLabel(title: "Grocery list")
                     if reminderLists.isEmpty { LabeledContent("Reminders list", value: reminderListName) }
                     else { Picker("Reminders list", selection: $reminderListID) {
@@ -211,6 +235,16 @@ struct SettingsView: View {
                     }
                     Text("Provider choice is explicit. The on-device option never falls back to the cloud.").font(.footnote).foregroundStyle(.secondary)
                 }
+#if DEBUG
+                Section("Developer") {
+                    NavigationLink {
+                        RecipeElapsedTimeBackfillView()
+                    } label: {
+                        Label("Backfill recipe total times", systemImage: "clock.arrow.circlepath")
+                    }
+                    Text("Runs on demand, one recipe per tap. Progress is saved after each estimate.").font(.footnote).foregroundStyle(.secondary)
+                }
+#endif
                 Section("About") { LabeledContent("Recipe catalog", value: "\(activeRecipeCount) recipes · offline") }
             }
             .navigationTitle("Settings")
@@ -288,6 +322,16 @@ struct SettingsView: View {
             }
             .alert("Cookbook", isPresented: Binding(get: { status != nil }, set: { if !$0 { status = nil } })) { Button("OK") { status = nil } } message: { Text(status ?? "") }
         }
+    }
+
+    private var defaultDinnerTimeBinding: Binding<Date> {
+        Binding(
+            get: { DefaultDinnerTimePreference.date(on: .now, minutes: defaultDinnerTimeMinutes) },
+            set: { date in
+                let components = Calendar.current.dateComponents([.hour, .minute], from: date)
+                defaultDinnerTimeMinutes = (components.hour ?? 18) * 60 + (components.minute ?? 0)
+            }
+        )
     }
 
     private func handlePaprikaSelection(_ result: Result<[URL], Error>) {
@@ -1521,15 +1565,15 @@ struct DinnerPlannerView: View {
                     }
                 }
                 ForEach(dinnerGroups) { group in
-                    Section(dinnerSectionTitle(for: group.date)) {
+                    Section(dinnerSectionTitle(for: group)) {
                         ForEach(group.entries) { entry in
                             Group {
                                 if let recipe = recipes.first(where: { $0.id == entry.recipeID }) {
                                     NavigationLink(destination: RecipeDetailView(recipe: recipe)) {
-                                        dinnerRecipeLabel(title: recipe.title, date: entry.dinnerDate)
+                                        dinnerRecipeLabel(title: recipe.title, totalTimeMinutes: recipe.totalTimeMinutes, servingDate: entry.dinnerDate)
                                     }
                                 } else {
-                                    dinnerRecipeLabel(title: recipeTitles[entry.recipeID] ?? entry.recipeID, date: entry.dinnerDate)
+                                    dinnerRecipeLabel(title: recipeTitles[entry.recipeID] ?? entry.recipeID, totalTimeMinutes: nil, servingDate: entry.dinnerDate)
                                 }
                             }
                             .contextMenu { Button("Remove from dinner", systemImage: "trash", role: .destructive) { context.delete(entry) } }
@@ -1538,10 +1582,10 @@ struct DinnerPlannerView: View {
                         ForEach(group.usages.filter { !scheduledIDs.contains($0.id) }) { usage in
                             if let recipe = recipes.first(where: { $0.id == usage.recipeID }) {
                                 NavigationLink(destination: RecipeDetailView(recipe: recipe)) {
-                                    dinnerRecipeLabel(title: recipe.title, date: usage.dinnerDate)
+                                    dinnerRecipeLabel(title: recipe.title, totalTimeMinutes: recipe.totalTimeMinutes, servingDate: usage.dinnerDate)
                                 }
                             } else {
-                                dinnerRecipeLabel(title: recipeTitles[usage.recipeID] ?? usage.recipeID, date: usage.dinnerDate)
+                                dinnerRecipeLabel(title: recipeTitles[usage.recipeID] ?? usage.recipeID, totalTimeMinutes: nil, servingDate: usage.dinnerDate)
                             }
                         }
                         if group.date <= today && !ratingItems(for: group.date).isEmpty {
@@ -1609,10 +1653,16 @@ struct DinnerPlannerView: View {
         }
     }
 
-    private func dinnerSectionTitle(for date: Date) -> String {
-        Calendar.current.isDate(date, inSameDayAs: today)
+    private func dinnerSectionTitle(for group: DinnerDateGroup) -> String {
+        let date = group.date
+        let day = Calendar.current.isDate(date, inSameDayAs: today)
             ? "Today · \(date.formatted(date: .complete, time: .omitted))"
             : date.formatted(date: .complete, time: .omitted)
+        let servingDates = group.entries.map(\.dinnerDate) + group.usages.map(\.dinnerDate) + group.savedTimelines.map(\.targetDate)
+        let times = Array(Set(servingDates.map { $0.formatted(date: .omitted, time: .shortened) })).sorted()
+        guard !times.isEmpty else { return day }
+        let serving = times.count == 1 ? "Serving \(times[0])" : "Serving \(times.joined(separator: ", "))"
+        return "\(day) · \(serving)"
     }
 
     private var timelineSheet: some View {
@@ -1764,11 +1814,12 @@ struct DinnerPlannerView: View {
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    private func dinnerRecipeLabel(title: String, date: Date) -> some View {
+    private func dinnerRecipeLabel(title: String, totalTimeMinutes: Int?, servingDate: Date) -> some View {
         HStack {
             Text(title)
             Spacer()
-            Text(date.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+            let startDate = totalTimeMinutes.flatMap { Calendar.current.date(byAdding: .minute, value: -$0, to: servingDate) }
+            Text(startDate?.formatted(date: .omitted, time: .shortened) ?? "Start time unknown").font(.caption).foregroundStyle(.secondary)
         }
     }
 

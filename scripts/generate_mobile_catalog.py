@@ -116,6 +116,7 @@ def mobile_recipe(recipe: Recipe, slug: str, category: str, title: str, stable_i
         "sourceFile": f"{slug}.md",
         "sourceSection": title,
         "provenance": metadata.get("recipeProvenance", {}).get(stable_id),
+        "totalTimeMinutes": metadata.get("totalTimeMinutesByID", {}).get(stable_id),
         "introduction": introduction,
         "ingredients": ingredients,
         "ingredientGroups": ingredient_groups,

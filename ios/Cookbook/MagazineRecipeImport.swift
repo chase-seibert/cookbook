@@ -30,13 +30,13 @@ enum MagazineRecipeExtractor {
         let schema: [String: Any] = [
             "type": "object", "additionalProperties": false,
             "properties": [
-                "title": ["type": "string"], "introduction": ["type": "string"], "servings": ["type": "string"],
+                "title": ["type": "string"], "introduction": ["type": "string"], "servings": ["type": "string"], "totalTimeMinutes": ["type": ["integer", "null"]],
                 "blocks": ["type": "array", "items": ["type": "object", "additionalProperties": false,
                     "properties": ["type": ["type": "string", "enum": ["ingredientGroup", "instruction"]], "title": ["type": ["string", "null"]],
                         "ingredients": ["type": "array", "items": ["type": "object", "additionalProperties": false,
                             "properties": ["amount": ["type": "string"], "unit": ["type": "string"], "description": ["type": "string"], "group": ["type": "string"]], "required": ["amount", "unit", "description", "group"]]],
                         "instruction": ["type": ["string", "null"]]], "required": ["type", "title", "ingredients", "instruction"]]]
-            ], "required": ["title", "introduction", "servings", "blocks"]
+            ], "required": ["title", "introduction", "servings", "totalTimeMinutes", "blocks"]
         ]
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!)
         request.httpMethod = "POST"
@@ -45,7 +45,7 @@ enum MagazineRecipeExtractor {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": model, "store": false, "max_output_tokens": 10000,
-            "instructions": "\(RecipeNamingPrompts.magazinePhoto) Read the single recipe in this image. Extract only visible information. Return ordered blocks interleaving ingredientGroup and instruction blocks when the printed layout makes order clear; if ambiguous, put all ingredient groups before instruction blocks. Keep each ingredient group separate, including untitled groups. Preserve wording and do not guess. Each instruction block has one instruction, title=null, ingredients=[], instruction=text. Each ingredientGroup has an optional title, its ingredient rows, and instruction=null. Ingredients have separate amount, unit, description, and group fields. Preserve fraction forms exactly, including 2½, 2 ½, and 2 1/2. Use an empty amount when no quantity is printed.",
+            "instructions": "\(RecipeNamingPrompts.magazinePhoto) Read the single recipe in this image. Extract only visible information. Set totalTimeMinutes only when a total elapsed time is explicitly printed; convert it to minutes, otherwise null. Return ordered blocks interleaving ingredientGroup and instruction blocks when the printed layout makes order clear; if ambiguous, put all ingredient groups before instruction blocks. Keep each ingredient group separate, including untitled groups. Preserve wording and do not guess. Each instruction block has one instruction, title=null, ingredients=[], instruction=text. Each ingredientGroup has an optional title, its ingredient rows, and instruction=null. Ingredients have separate amount, unit, description, and group fields. Preserve fraction forms exactly, including 2½, 2 ½, and 2 1/2. Use an empty amount when no quantity is printed.",
             "input": [["role": "user", "content": [
                 ["type": "input_text", "text": "Extract this printed recipe for an editable review."],
                 ["type": "input_image", "image_url": "data:image/jpeg;base64,\(jpeg.base64EncodedString())", "detail": "high"]
@@ -72,6 +72,7 @@ enum MagazineRecipeExtractor {
             title: draft.title,
             introduction: draft.introduction,
             servings: draft.servings,
+            totalTimeMinutes: draft.totalTimeMinutes,
             blocks: draft.blocks.map { block in
                 WebRecipeImportDraft.ContentBlock(type: block.type, title: block.title, ingredients: block.ingredients.flatMap { item in
                     RecipeIngredientTextNormalizer.normalize(amount: item.amount, unit: item.unit, description: item.description).map {
@@ -81,6 +82,11 @@ enum MagazineRecipeExtractor {
             }
         )
         try WebRecipeExtractor.validate(normalized)
+        if let total = normalized.totalTimeMinutes, !RecipeElapsedTimeEstimator.isValid(total) { return normalized.withTotalTime(nil) }
+        if normalized.totalTimeMinutes == nil {
+            let estimated = try? await RecipeElapsedTimeEstimator.estimate(title: normalized.title, introduction: normalized.introduction, ingredients: normalized.ingredients.map { "\($0.amount) \($0.unit) \($0.description)" }, instructions: normalized.instructions, model: model, key: key)
+            return normalized.withTotalTime(estimated)
+        }
         return normalized
     }
 }
@@ -102,6 +108,7 @@ struct MagazineRecipeImportReviewView: View {
     @State private var title = ""
     @State private var introduction = ""
     @State private var servings = ""
+    @State private var totalTimeMinutes: Int?
     @State private var ingredients: [MagazineIngredientEdit] = []
     @State private var instructions = ""
     @State private var contentTemplate: [RecipeImportContentTemplate] = []
@@ -154,6 +161,7 @@ struct MagazineRecipeImportReviewView: View {
             title = draft.title
             introduction = draft.introduction
             servings = draft.servings
+            totalTimeMinutes = draft.totalTimeMinutes
             var edits: [MagazineIngredientEdit] = []
             var template: [RecipeImportContentTemplate] = []
             var instructionIndex = 0
@@ -187,6 +195,7 @@ struct MagazineRecipeImportReviewView: View {
             title: cleanedTitle,
             introduction: introduction,
             servings: servings,
+            totalTimeMinutes: totalTimeMinutes,
             blocks: [WebRecipeImportDraft.ContentBlock(type: "ingredientGroup", title: nil, ingredients: ingredients.map { WebRecipeImportDraft.Ingredient(amount: $0.amount, unit: "", description: $0.name, group: $0.group) }, instruction: nil),
                      WebRecipeImportDraft.ContentBlock(type: "instruction", title: nil, ingredients: [], instruction: "validation")]
         )
@@ -212,7 +221,7 @@ struct MagazineRecipeImportReviewView: View {
             }
         }
         for step in steps where !order.contains(where: { $0.id == step.id }) { order.append(RecipeContentReference(kind: .step, id: step.id)) }
-        return Recipe(id: id, title: cleanedTitle, category: category, collectionTitle: nil, sourceFile: "", sourceSection: "", introduction: introduction, ingredients: recipeIngredients, ingredientGroups: groups, steps: steps, contentOrder: order, tips: [], healthierOptions: [], thumbnailAsset: nil, labelIDs: nil, provenance: RecipeProvenance(type: .magazinePhoto, name: "Magazine photo", reference: nil), menuDescription: nil, menuPairings: nil, servings: servings.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : servings.trimmingCharacters(in: .whitespacesAndNewlines))
+        return Recipe(id: id, title: cleanedTitle, category: category, collectionTitle: nil, sourceFile: "", sourceSection: "", introduction: introduction, ingredients: recipeIngredients, ingredientGroups: groups, steps: steps, contentOrder: order, tips: [], healthierOptions: [], thumbnailAsset: nil, labelIDs: nil, provenance: RecipeProvenance(type: .magazinePhoto, name: "Magazine photo", reference: nil), menuDescription: nil, menuPairings: nil, servings: servings.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : servings.trimmingCharacters(in: .whitespacesAndNewlines), totalTimeMinutes: totalTimeMinutes)
     }
 
     @MainActor private func save() {
