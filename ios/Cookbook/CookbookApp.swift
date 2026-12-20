@@ -1437,14 +1437,14 @@ struct AddRecipeToDinnerView: View {
 
     private static func defaultDinnerDate(on date: Date?) -> Date {
         let day = date ?? .now
-        return max(DefaultDinnerTimePreference.date(on: day), .now)
+        return DinnerDateSelection.initialDate(for: DefaultDinnerTimePreference.date(on: day))
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Dinner date") {
-                    DatePicker("Serve at", selection: $dinnerDate, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                    DatePicker("Serve at", selection: $dinnerDate, displayedComponents: [.date, .hourAndMinute])
                 }
                 Section {
                     Text("This recipe will appear under its date in Dinner. Add other recipes to the same date, then generate a plan from that dinner.").font(.footnote).foregroundStyle(.secondary)
