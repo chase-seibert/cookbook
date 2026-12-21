@@ -480,7 +480,9 @@ struct RecipeBrowserView: View {
             .accessibilityHint("Toggles this recipe in the temporary landscape selection.")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
         } else {
-            NavigationLink(destination: RecipeDetailView(recipe: recipe)) { RecipeTile(recipe: recipe) }
+            NavigationLink(destination: RecipeDetailView(recipe: recipe)) {
+                RecipeTile(recipe: recipe, rating: showingFavorites ? familyRatingsByRecipeID[recipe.id] : nil)
+            }
                 .buttonStyle(.plain)
         }
     }
@@ -640,26 +642,54 @@ private struct PresentedRecipeSearch: ViewModifier {
 
 struct RecipeTile: View {
     let recipe: Recipe
+    var rating: Double? = nil
     @Query private var photos: [RecipePhoto]
-    init(recipe: Recipe) {
+    init(recipe: Recipe, rating: Double? = nil) {
         self.recipe = recipe
+        self.rating = rating
         let recipeID = recipe.id
         _photos = Query(filter: #Predicate<RecipePhoto> { $0.recipeID == recipeID && $0.isCover })
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if let photo = photos.first, let image = UIImage(contentsOfFile: UserFiles.url(for: photo.relativePath).path) {
-                Image(uiImage: image).resizable().scaledToFill().frame(height: 122).clipped().clipShape(RoundedRectangle(cornerRadius: 13))
-            } else if let asset = recipe.thumbnailAsset,
-                      let url = Bundle.main.url(forResource: asset, withExtension: nil, subdirectory: "Thumbnails"),
-                      let image = UIImage(contentsOfFile: url.path) {
-                Image(uiImage: image).resizable().scaledToFill().frame(height: 122).clipped().clipShape(RoundedRectangle(cornerRadius: 13))
-            } else {
-                RoundedRectangle(cornerRadius: 13).fill(Color(red: 0.90, green: 0.89, blue: 0.83)).overlay(Image(systemName: "fork.knife").font(.largeTitle).foregroundStyle(.white))
-                    .frame(height: 122)
-            }
+            recipeImage
+                .overlay(alignment: .bottomLeading) {
+                    if let rating {
+                        Label(rating.formatted(.number.precision(.fractionLength(1))), systemImage: "star.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .labelStyle(RecipeRatingLabelStyle())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(8)
+                            .accessibilityLabel("Rated \(rating.formatted(.number.precision(.fractionLength(1)))) out of 5 stars")
+                    }
+                }
             Text(recipe.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var recipeImage: some View {
+        if let photo = photos.first, let image = UIImage(contentsOfFile: UserFiles.url(for: photo.relativePath).path) {
+            Image(uiImage: image).resizable().scaledToFill().frame(height: 122).clipped().clipShape(RoundedRectangle(cornerRadius: 13))
+        } else if let asset = recipe.thumbnailAsset,
+                  let url = Bundle.main.url(forResource: asset, withExtension: nil, subdirectory: "Thumbnails"),
+                  let image = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: image).resizable().scaledToFill().frame(height: 122).clipped().clipShape(RoundedRectangle(cornerRadius: 13))
+        } else {
+            RoundedRectangle(cornerRadius: 13).fill(Color(red: 0.90, green: 0.89, blue: 0.83)).overlay(Image(systemName: "fork.knife").font(.largeTitle).foregroundStyle(.white))
+                .frame(height: 122)
+        }
+    }
+}
+
+private struct RecipeRatingLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon.foregroundStyle(.yellow)
+            configuration.title.foregroundStyle(.primary)
+        }
     }
 }
 
